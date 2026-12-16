@@ -9,7 +9,9 @@ case ":$PATH:" in *WindowsPowerShell/v1.0*) ;; *) PATH="$PATH:/mnt/c/WINDOWS/Sys
 strata-up() {
   local vis=off preset="GSQ 128K" slug=gsq-128k
   [ "$1" = vision ] && vis=on
-  local log=/mnt/c/Users/user/AppData/Local/Strata/launch/$slug.engine.log
+  # Strata's engine log lives in the Windows user's %LOCALAPPDATA% (works for any Windows user name)
+  local lad; lad=$(cd /mnt/c && cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')
+  local log; log="$(wslpath "$lad")/Strata/launch/$slug.engine.log"
   local before; before=$(grep -ac 'engine started' "$log" 2>/dev/null)
   (cd /mnt/c && powershell.exe -NoProfile -Command "Start-Process powershell -ArgumentList '-NoExit','-Command','strata launch --preset ''$preset'' --vision $vis --mtp on --restart --yes'")
   echo -n "Starting Strata ($preset, vision $vis) in a new PowerShell window"

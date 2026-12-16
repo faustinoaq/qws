@@ -21,8 +21,6 @@ cp ~/qws/config/qwen-settings.json ~/.qwen/settings.json
 npm i -g @qwen-code/qwen-code
 ```
 
-In `shell/strata.sh`, change `user` in `/mnt/c/Users/user/...` to your Windows user name.
-
 ## Usage
 
 | Command | What it does |
