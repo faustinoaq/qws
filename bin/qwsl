@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# qwsl - qws loop: run plan phases, one NEW qwen session per phase, one at a time.
+# Usage (inside the project folder):
+#   qwsl fases/        # default: VISIBLE qwen console per phase, auto-advances when the phase finishes.
+#                      #   You can type to qwen anytime (ask, correct). Ctrl+C twice = stop that phase -> asks what to do.
+#   qwsl -m fases/     # manual: visible console, YOU type /quit to go to the next phase
+#   qwsl -a fases/     # headless: no console, output to screen + fases/logs/, stops if a phase fails
+#   qwsl fases/ 3      # start from phase 3 (works with any mode)
+# Phase files: fases/01-*.md, fases/02-*.md, ... (sorted by name). Needs Strata running (strata-up).
+# Auto-advance: qwsl appends to each prompt "when done and verified, create fases/.done-NN";
+# when that file appears, qwsl closes qwen and opens the next phase.
+set -u
+mode=watch
+case "${1:-}" in -a) mode=auto; shift;; -m) mode=manual; shift;; esac
+dir=${1:?usage: qwsl [-a|-m] <folder-with-phase-prompts> [start-number]}; dir=${dir%/}; from=${2:-1}
+url=${STRATA_URL:-http://127.0.0.1:8080}
+curl -s -m5 "$url/health" | grep -q '"loaded": true' || { echo "Strata is not answering on $url - run strata-up first"; exit 1; }
+export OPENAI_API_KEY=strata-local OPENAI_BASE_URL="$url/v1" OPENAI_MODEL=qwen4-35b-a3b-gsq-rco-iq3_xxs QWEN_CODE_SUPPRESS_YOLO_WARNING=1
+
+mapfile -t files < <(ls "$dir"/*.md | sort)
+total=${#files[@]}; mkdir -p "$dir/logs"; n=0
+for f in "${files[@]}"; do
+  n=$((n+1)); [ "$n" -lt "$from" ] && continue
+  nn=$(printf %02d "$n"); done_f="$dir/.done-$nn"; rm -f "$done_f"
+  echo; echo "=== Phase $n/$total: $(basename "$f")  ($(date +%T)) ==="
+  case $mode in
+  auto)
+    log="$dir/logs/$(basename "$f" .md).log"
+    if qwen --yolo "$(cat "$f")" 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" = 0 ]; then echo "ok -> $log"
+    else echo "Phase $n FAILED (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; fi ;;
+  manual)
+    qwen --yolo -i "$(cat "$f")"
+    [ "$n" -lt "$total" ] && { read -rp "Phase $n done. Enter = next phase, q = stop: " a; [ "$a" = q ] && { echo "Resume later: qwsl -m $dir $((n+1))"; exit 0; }; } ;;
+  watch)
+    prompt="$(cat "$f")
+
+IMPORTANT (loop control): when this phase is completely finished AND its verification passed,
+as your very last action run: touch $done_f
+Do not create that file if something is still failing; instead explain the problem and wait."
+    pidf=$(mktemp)
+    # watcher: when the done-file appears, give qwen a moment to finish its message, then close it
+    ( until [ -f "$done_f" ]; do sleep 2; [ -s "$pidf" ] && ! kill -0 "$(cat "$pidf")" 2>/dev/null && exit; done
+      sleep 6; kill -TERM "$(cat "$pidf")" 2>/dev/null ) &
+    wpid=$!
+    ( echo $BASHPID > "$pidf"; exec qwen --yolo -i "$prompt" )
+    kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; rm -f "$pidf"
+    stty sane 2>/dev/null; printf '\e[?25h\e[?1049l'   # restore terminal after the TUI is closed
+    if [ -f "$done_f" ]; then
+      echo; echo ">>> Phase $n done ($(date +%T))."
+      [ "$n" -lt "$total" ] && { read -t 10 -rp "Next phase in 10 s (Enter = now, q = stop): " a; [ "${a:-}" = q ] && { echo "Resume later: qwsl $dir $((n+1))"; exit 0; }; }
+    else
+      echo; read -rp "Phase $n closed WITHOUT finishing. r = repeat it, Enter = next phase, q = stop: " a
+      case "$a" in r) exec "$0" "$dir" "$n";; q) echo "Resume later: qwsl $dir $n"; exit 0;; esac
+    fi ;;
+  esac
+done
+echo; echo "All $total phases done. Check PLAN.md."

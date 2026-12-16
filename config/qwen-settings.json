@@ -1,0 +1,43 @@
+{
+  "privacy": {
+    "usageStatisticsEnabled": false
+  },
+  "telemetry": {
+    "enabled": false
+  },
+  "general": {
+    "enableAutoUpdate": false
+  },
+  "security": {
+    "auth": {
+      "selectedType": "openai"
+    }
+  },
+  "model": {
+    "name": "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+    "generationConfig": {
+      "extra_body": {
+        "reasoning_effort": "xhigh"
+      },
+      "contextWindowSize": 131072,
+      "modalities": {
+        "image": true
+      },
+      "samplingParams": {
+        "max_tokens": 65536
+      }
+    }
+  },
+  "$version": 4,
+  "ui": {
+    "autoModeAcknowledged": true,
+    "enableFollowupSuggestions": false,
+    "hideTips": true
+  },
+  "context": {
+    "fileName": [
+      "AGENTS.md",
+      "QWEN.md"
+    ]
+  }
+}
