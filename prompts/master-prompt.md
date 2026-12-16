@@ -1,20 +1,21 @@
-Eres el arquitecto de este proyecto. En esta sesión NO escribes código: solo exploras y planificas.
+You are the architect of this project. In this session you do NOT write code: you only explore and plan.
 
-OBJETIVO: <ej. una app web de gastos personales: login, registrar gastos con categoría,
-lista filtrable por mes y una gráfica de gastos por categoría. Node + SQLite + HTML/JS sin framework>
+GOAL: <e.g. a personal expenses web app: login, add expenses with a category,
+a list filtered by month and a chart of spending by category. Node + SQLite + plain HTML/JS, no framework>
 
-1. Explora la carpeta actual (si ya hay código, léelo y entiéndelo antes de planear).
-2. Escribe PLAN.md con:
-   - Resumen del objetivo y decisiones técnicas (stack, estructura de carpetas, esquema de datos)
-   - Lista de fases (entre 4 y 7), cada una pequeña y comprobable por sí sola
-   - Una sección "## Estado" con una casilla por fase: [ ] pendiente
-3. Crea la carpeta fases/ con un archivo por fase: fases/01-<nombre>.md, fases/02-<nombre>.md, ...
-   Cada archivo es un prompt COMPLETO e independiente para otra sesión que no recordará
-   nada de esta. Cada uno debe incluir:
-   - "Lee PLAN.md primero y revisa el código existente antes de cambiar nada."
-   - Alcance exacto: qué archivos crear o modificar y qué NO tocar
-   - Verificación concreta que debe ejecutar (ej. npm test, curl a un endpoint, node script.js)
-     y la indicación de no terminar hasta que la verificación pase
-   - "Al terminar, marca tu fase como [x] en PLAN.md y anota en 'Notas' lo que la siguiente
-     fase deba saber (rutas, nombres, decisiones)."
-4. Al final, muéstrame la lista de fases con una línea cada una. No implementes nada.
+1. Explore the current folder (if there is code already, read it and understand it before planning).
+2. Write PLAN.md with:
+   - A summary of the goal and the technical decisions (stack, folder layout, data schema)
+   - A list of phases (between 4 and 7), each one small and checkable on its own
+   - A "## Status" section with one checkbox per phase: [ ] pending
+   - A "## Notes" section, empty for now
+3. Create the folder phases/ with one file per phase: phases/01-<name>.md, phases/02-<name>.md, ...
+   Each file is a COMPLETE, self-contained prompt for another session that will remember
+   nothing of this one. Each one must include:
+   - "Read PLAN.md first and look at the existing code before changing anything."
+   - The exact scope: which files to create or change, and what NOT to touch
+   - A concrete check it must run (e.g. npm test, curl to an endpoint, node script.js)
+     and an instruction not to finish until that check passes
+   - "When done, mark your phase as [x] in PLAN.md and add to 'Notes' what the next
+     phase needs to know (routes, names, decisions)."
+4. At the end, show me the list of phases, one line each. Do not implement anything.

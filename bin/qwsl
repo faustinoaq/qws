@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # qwsl - qws loop: run plan phases, one NEW qwen session per phase, one at a time.
 # Usage (inside the project folder):
-#   qwsl fases/        # default: VISIBLE qwen console per phase, auto-advances when the phase finishes.
+#   qwsl phases/        # default: VISIBLE qwen console per phase, auto-advances when the phase finishes.
 #                      #   You can type to qwen anytime (ask, correct). Ctrl+C twice = stop that phase -> asks what to do.
-#   qwsl -m fases/     # manual: visible console, YOU type /quit to go to the next phase
-#   qwsl -a fases/     # headless: no console, output to screen + fases/logs/, stops if a phase fails
-#   qwsl fases/ 3      # start from phase 3 (works with any mode)
-# Phase files: fases/01-*.md, fases/02-*.md, ... (sorted by name). Needs Strata running (strata-up).
-# Auto-advance: qwsl appends to each prompt "when done and verified, create fases/.done-NN";
+#   qwsl -m phases/     # manual: visible console, YOU type /quit to go to the next phase
+#   qwsl -a phases/     # headless: no console, output to screen + phases/logs/, stops if a phase fails
+#   qwsl phases/ 3      # start from phase 3 (works with any mode)
+# Phase files: phases/01-*.md, phases/02-*.md, ... (sorted by name). Needs Strata running (strata-up).
+# Auto-advance: qwsl appends to each prompt "when done and verified, create phases/.done-NN";
 # when that file appears, qwsl closes qwen and opens the next phase.
 set -u
 mode=watch

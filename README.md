@@ -28,16 +28,16 @@ npm i -g @qwen-code/qwen-code
 | `strata-up [vision]` | Start or restart Strata and wait until the API answers |
 | `strata-down` | Stop Strata |
 | `qws [args]` | Qwen Code (`--yolo`) on Strata |
-| `qwsl fases/` | Run `fases/*.md` in name order, one new qwen session per phase, visible console, auto-advance |
-| `qwsl -m fases/` | Same, but you type `/quit` to go to the next phase |
-| `qwsl -a fases/` | Headless, logs in `fases/logs/`, stops at the first failed phase |
-| `qwsl fases/ 3` | Start at phase 3 |
+| `qwsl phases/` | Run `phases/*.md` in name order, one new qwen session per phase, visible console, auto-advance |
+| `qwsl -m phases/` | Same, but you type `/quit` to go to the next phase |
+| `qwsl -a phases/` | Headless, logs in `phases/logs/`, stops at the first failed phase |
+| `qwsl phases/ 3` | Start at phase 3 |
 
 Workflow:
 
-1. Run `qws` with [prompts/master-prompt.md](prompts/master-prompt.md). It writes `PLAN.md` and `fases/NN-*.md`.
+1. Run `qws` with [prompts/master-prompt.md](prompts/master-prompt.md). It writes `PLAN.md` and `phases/NN-*.md`.
 2. Review the plan.
-3. Run `qwsl fases/`.
+3. Run `qwsl phases/`.
 
 ## Results
 
