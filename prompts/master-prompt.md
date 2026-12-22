@@ -24,5 +24,7 @@ a list filtered by month and a chart of spending by category. Node + SQLite + pl
      and an instruction not to finish until that check passes
    - "When done, mark your phase as [x] in PLAN.md and add to 'Notes' what the next
      phase needs to know (routes, names, decisions)."
+   - If it needs calculations, counting or a search over many cases: an instruction to do it with a small script, never by hand
+     (unless the GOAL forbids running code; then split that work into small steps, each with its result written to a file)
    The LAST phase is a fresh review: compare the finished work with SPEC.md line by line, test every point, fix what fails.
 4. At the end, show me the list of phases, one line each. Do not implement anything.

@@ -41,6 +41,13 @@ Workflow:
 
 After each phase `qwsl` checks the disk instead of trusting the model: the files in the phase's `FILES: a.js, b.html` line must exist and not be empty, and `PLAN.md` must have been updated.
 
+Strata cuts a reply's thinking at 32K tokens. So that Qwen doesn't think the same thing again, `qwsl` tells every phase to:
+
+- save its results so far and the next step in `phases/logs/progress-NN.md`, and continue from that file after a cut or in a new session
+- calculate with a small script instead of by hand, unless the phase forbids running code
+
+With `-a`, a phase whose thinking is cut 3 times in a row without any file changing is closed and continued in a new session, up to 2 times. There is no time limit.
+
 ## Results
 
 ### Speed

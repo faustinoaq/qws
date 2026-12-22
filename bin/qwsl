@@ -12,6 +12,10 @@
 # Disk check: after each phase qwsl looks at the disk, not at what the model says: every file in the phase's
 # "FILES: a.js, notes/b.md" line must exist and not be empty, and PLAN.md must have been updated during the phase.
 # If not: -a repeats the phase once in a new session (telling it what is missing) and then stops; the other modes ask you.
+# Lost thinking: Strata cuts a reply's thinking at 32K tokens. Every phase is told to keep its progress in
+# phases/logs/progress-NN.md, so a cut, a context summary or a new session can continue from there.
+# Stuck phase (-a only): 3 cuts in a row without any project file changing = qwsl closes the session and opens a new one
+# that continues from the progress file, up to 2 times per phase. This is not a time limit: a phase that writes is never closed.
 set -u
 mode=watch
 case "${1:-}" in -a) mode=auto; shift;; -m) mode=manual; shift;; esac
@@ -22,12 +26,49 @@ export OPENAI_API_KEY=strata-local OPENAI_BASE_URL="$url/v1" OPENAI_MODEL=qwen4-
 
 mapfile -t files < <(ls "$dir"/*.md | sort)
 total=${#files[@]}; mkdir -p "$dir/logs"; n=0
-stamp=$(mktemp); trap 'rm -f "$stamp"' EXIT
+stamp=$(mktemp); trap 'rm -f "$stamp" "$stamp".*' EXIT
+cut_mark='I have thought about this long enough'   # Strata puts this at the end of a thinking it cuts
+max_cuts=${QWSL_MAX_CUTS:-3}; poll=${QWSL_POLL:-10}
+
+rules() {   # added to every phase prompt; $1 = progress file
+  cat <<R
+
+WORKING RULES (from qwsl, the script that runs the phases):
+- Your thinking is cut off at about 32,000 tokens, and a long session gets summarized: what is only in your thinking gets lost.
+  For any long reasoning or calculation work in small pieces, and after each piece write to $1 the exact results so far
+  and the next step. That file is always allowed, whatever is said above about files. A short phase doesn't need it.
+- If $1 already exists, read it first and continue from there. Don't redo what is already in it.
+- If your thinking was cut off, your very next action is to write to $1 what you had already worked out:
+  the actual numbers (every finished table cell or case), not only the method.
+  Don't reread files you have already read and don't start over.
+- Do calculations, counting and searches over many cases with a small script, not by hand, unless the instructions above
+  or SPEC.md forbid running code. If they forbid it, run none at all, not even to check a result.
+- Don't save these rules or this progress in your long-term memory: qwsl gives them to every phase.
+R
+}
+killtree() { local c; for c in $(pgrep -P "$1"); do killtree "$c"; done; kill -TERM "$1" 2>/dev/null; }
+count_cuts() { grep -F "$cut_mark" "$1" | grep '"thought":true' | grep -vc chat_compression; }
+watch_stuck() {   # $1 = qwen pid file, $2 = session id; closes qwen after max_cuts thinking cuts without a file change
+  local pid chat='' cuts base=0 seen=0
+  touch "$stamp.move"
+  while sleep "$poll"; do
+    pid=$(cat "$1" 2>/dev/null); [ -n "$pid" ] || continue; kill -0 "$pid" 2>/dev/null || return
+    [ -n "$chat" ] || chat=$(find ~/.qwen/projects -name "$2.jsonl" 2>/dev/null | head -1); [ -n "$chat" ] || continue
+    cuts=$(count_cuts "$chat")
+    if [ -n "$(find . -type f -newer "$stamp.move" ! -path '*/node_modules/*' ! -path '*/.git/*' ! -name '*.log' -print -quit 2>/dev/null)" ]; then
+      touch "$stamp.move"; seen=0
+      sleep 2; base=$(count_cuts "$chat")   # qwen can log the cut a moment after it writes the file
+    elif [ $((cuts-base)) -ge "$max_cuts" ]; then
+      seen=$((seen+1)); [ $seen = 2 ] || continue   # one more look, in case it is writing right now
+      touch "$stamp.stuck"; killtree "$pid"; return; fi
+  done
+}
 
 listed() {   # files named in the FILES: line of a phase, one per line
   grep -m1 -E '^[^[:alnum:]]*FILES[^[:alnum:]]*:' "$1" | tr -d '\r`*"' | sed -E 's/^[^:]*://; s/\([^)]*\)//g' | tr ',' '\n' |
     sed -E 's/^[[:space:]]+//; s/[[:space:].]+$//' | grep -vixE 'none|'
 }
+close_progress() { [ ! -f "$prog" ] || mv "$prog" "${prog%.md}-done.md"; }   # so a later rerun starts clean
 problems() {   # what is wrong on disk after a phase; prints nothing if all is fine
   local x
   while IFS= read -r x; do
@@ -38,31 +79,49 @@ problems() {   # what is wrong on disk after a phase; prints nothing if all is f
 for f in "${files[@]}"; do [ -n "$(listed "$f")" ] || echo "note: $(basename "$f") has no FILES: line, so its files can't be checked"; done
 for f in "${files[@]}"; do
   n=$((n+1)); [ "$n" -lt "$from" ] && continue
-  nn=$(printf %02d "$n"); done_f="$dir/.done-$nn"; rm -f "$done_f"
+  nn=$(printf %02d "$n"); done_f="$dir/.done-$nn"; rm -f "$done_f"; prog="$dir/logs/progress-$nn.md"
   echo; echo "=== Phase $n/$total: $(basename "$f")  ($(date +%T)) ==="
   touch "$stamp"
   case $mode in
   auto)
     log="$dir/logs/$(basename "$f" .md).log"
-    prompt=$(cat "$f")
-    for try in 1 2; do
-      if qwen --yolo "$prompt" 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" != 0 ]; then echo "Phase $n FAILED (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; fi
-      bad=$(problems "$f"); [ -z "$bad" ] && { echo "ok -> $log"; break; }
+    base_prompt="$(cat "$f")
+$(rules "$prog")"; prompt=$base_prompt; lies=0; stuck=0; pidf=$stamp.pid
+    while :; do
+      sid=$(cat /proc/sys/kernel/random/uuid); rm -f "$stamp.stuck" "$pidf"
+      watch_stuck "$pidf" "$sid" & wpid=$!
+      ( echo $BASHPID > "$pidf"; exec qwen --yolo --session-id "$sid" "$prompt" ) 2>&1 | tee "$log"; rc=${PIPESTATUS[0]}
+      killtree $wpid; wait $wpid 2>/dev/null
+      if [ -f "$stamp.stuck" ]; then
+        stuck=$((stuck+1)); echo; echo "Phase $n is stuck: its thinking was cut $max_cuts times in a row and no file changed."
+        [ $stuck = 3 ] && { echo "Phase $n FAILED: stuck in 3 sessions. Split it into smaller phases, then: qwsl -a $dir $n"; exit 1; }
+        echo "--- new session for phase $n  ($(date +%T)) ---"
+        prompt="$base_prompt
+
+IMPORTANT: an earlier session of this phase got stuck: it kept thinking until it was cut off, wrote nothing down and started over.
+$([ -s "$prog" ] && echo "Its progress is in $prog: read it and continue from there." || echo "It left no progress file. Create $prog before you start calculating.")
+Take one small piece at a time and write its result to $prog before you think about the next one."
+        log="$dir/logs/$(basename "$f" .md)-new$((lies+stuck)).log"; continue
+      fi
+      [ "$rc" != 0 ] && { echo "Phase $n FAILED (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; }
+      bad=$(problems "$f"); [ -z "$bad" ] && { echo "ok -> $log"; close_progress; break; }
       echo; echo "Phase $n said it finished, but on disk:"; echo "$bad"
-      [ $try = 2 ] && { echo "Phase $n FAILED the disk check twice (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; }
-      echo "--- repeating phase $n once  ($(date +%T)) ---"; log="${log%.log}-retry.log"; touch "$stamp"
-      prompt="$(cat "$f")
+      lies=$((lies+1)); [ $lies = 2 ] && { echo "Phase $n FAILED the disk check twice (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; }
+      echo "--- repeating phase $n once  ($(date +%T)) ---"; log="$dir/logs/$(basename "$f" .md)-new$((lies+stuck)).log"; touch "$stamp"
+      prompt="$base_prompt
 
 IMPORTANT: an earlier session of this phase said it was finished, but a check of the disk found:
 $bad
 Don't trust its claims. Look at what is really on disk, do the missing work by really calling your file tools, and check that the files are there before you finish."
     done ;;
   manual)
-    qwen --yolo -i "$(cat "$f")"
-    bad=$(problems "$f"); [ -n "$bad" ] && { echo; echo "WARNING, phase $n on disk:"; echo "$bad"; }
+    qwen --yolo -i "$(cat "$f")
+$(rules "$prog")"
+    bad=$(problems "$f"); [ -z "$bad" ] && close_progress; [ -n "$bad" ] && { echo; echo "WARNING, phase $n on disk:"; echo "$bad"; }
     [ "$n" -lt "$total" ] && { read -rp "Phase $n done. Enter = next phase, q = stop: " a; [ "$a" = q ] && { echo "Resume later: qwsl -m $dir $((n+1))"; exit 0; }; } ;;
   watch)
     prompt="$(cat "$f")
+$(rules "$prog")
 
 IMPORTANT (loop control): when this phase is completely finished AND its verification passed,
 as your very last action run: touch $done_f
@@ -77,7 +136,7 @@ Do not create that file if something is still failing; instead explain the probl
     stty sane 2>/dev/null; printf '\e[?25h\e[?1049l'   # restore terminal after the TUI is closed
     bad=$(problems "$f")
     if [ -f "$done_f" ] && [ -z "$bad" ]; then
-      echo; echo ">>> Phase $n done ($(date +%T))."
+      close_progress; echo; echo ">>> Phase $n done ($(date +%T))."
       [ "$n" -lt "$total" ] && { read -t 10 -rp "Next phase in 10 s (Enter = now, q = stop): " a; [ "${a:-}" = q ] && { echo "Resume later: qwsl $dir $((n+1))"; exit 0; }; }
     else
       [ -f "$done_f" ] && { echo; echo "Phase $n said it finished, but on disk:"; echo "$bad"; }
