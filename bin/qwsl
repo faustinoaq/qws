@@ -9,6 +9,9 @@
 # Phase files: phases/01-*.md, phases/02-*.md, ... (sorted by name). Needs Strata running (strata-up).
 # Auto-advance: qwsl appends to each prompt "when done and verified, create phases/.done-NN";
 # when that file appears, qwsl closes qwen and opens the next phase.
+# Disk check: after each phase qwsl looks at the disk, not at what the model says: every file in the phase's
+# "FILES: a.js, notes/b.md" line must exist and not be empty, and PLAN.md must have been updated during the phase.
+# If not: -a repeats the phase once in a new session (telling it what is missing) and then stops; the other modes ask you.
 set -u
 mode=watch
 case "${1:-}" in -a) mode=auto; shift;; -m) mode=manual; shift;; esac
@@ -19,17 +22,44 @@ export OPENAI_API_KEY=strata-local OPENAI_BASE_URL="$url/v1" OPENAI_MODEL=qwen4-
 
 mapfile -t files < <(ls "$dir"/*.md | sort)
 total=${#files[@]}; mkdir -p "$dir/logs"; n=0
+stamp=$(mktemp); trap 'rm -f "$stamp"' EXIT
+
+listed() {   # files named in the FILES: line of a phase, one per line
+  grep -m1 -E '^[^[:alnum:]]*FILES[^[:alnum:]]*:' "$1" | tr -d '\r`*"' | sed -E 's/^[^:]*://; s/\([^)]*\)//g' | tr ',' '\n' |
+    sed -E 's/^[[:space:]]+//; s/[[:space:].]+$//' | grep -vixE 'none|'
+}
+problems() {   # what is wrong on disk after a phase; prints nothing if all is fine
+  local x
+  while IFS= read -r x; do
+    if [ ! -e "$x" ]; then echo "- $x does not exist"; elif [ ! -s "$x" ]; then echo "- $x is empty"; fi
+  done < <(listed "$1")
+  if [ -f PLAN.md ] && [ ! PLAN.md -nt "$stamp" ]; then echo "- PLAN.md was not updated (Status and Notes)"; fi
+}
+for f in "${files[@]}"; do [ -n "$(listed "$f")" ] || echo "note: $(basename "$f") has no FILES: line, so its files can't be checked"; done
 for f in "${files[@]}"; do
   n=$((n+1)); [ "$n" -lt "$from" ] && continue
   nn=$(printf %02d "$n"); done_f="$dir/.done-$nn"; rm -f "$done_f"
   echo; echo "=== Phase $n/$total: $(basename "$f")  ($(date +%T)) ==="
+  touch "$stamp"
   case $mode in
   auto)
     log="$dir/logs/$(basename "$f" .md).log"
-    if qwen --yolo "$(cat "$f")" 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" = 0 ]; then echo "ok -> $log"
-    else echo "Phase $n FAILED (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; fi ;;
+    prompt=$(cat "$f")
+    for try in 1 2; do
+      if qwen --yolo "$prompt" 2>&1 | tee "$log"; [ "${PIPESTATUS[0]}" != 0 ]; then echo "Phase $n FAILED (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; fi
+      bad=$(problems "$f"); [ -z "$bad" ] && { echo "ok -> $log"; break; }
+      echo; echo "Phase $n said it finished, but on disk:"; echo "$bad"
+      [ $try = 2 ] && { echo "Phase $n FAILED the disk check twice (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; }
+      echo "--- repeating phase $n once  ($(date +%T)) ---"; log="${log%.log}-retry.log"; touch "$stamp"
+      prompt="$(cat "$f")
+
+IMPORTANT: an earlier session of this phase said it was finished, but a check of the disk found:
+$bad
+Don't trust its claims. Look at what is really on disk, do the missing work by really calling your file tools, and check that the files are there before you finish."
+    done ;;
   manual)
     qwen --yolo -i "$(cat "$f")"
+    bad=$(problems "$f"); [ -n "$bad" ] && { echo; echo "WARNING, phase $n on disk:"; echo "$bad"; }
     [ "$n" -lt "$total" ] && { read -rp "Phase $n done. Enter = next phase, q = stop: " a; [ "$a" = q ] && { echo "Resume later: qwsl -m $dir $((n+1))"; exit 0; }; } ;;
   watch)
     prompt="$(cat "$f")
@@ -45,10 +75,12 @@ Do not create that file if something is still failing; instead explain the probl
     ( echo $BASHPID > "$pidf"; exec qwen --yolo -i "$prompt" )
     kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; rm -f "$pidf"
     stty sane 2>/dev/null; printf '\e[?25h\e[?1049l'   # restore terminal after the TUI is closed
-    if [ -f "$done_f" ]; then
+    bad=$(problems "$f")
+    if [ -f "$done_f" ] && [ -z "$bad" ]; then
       echo; echo ">>> Phase $n done ($(date +%T))."
       [ "$n" -lt "$total" ] && { read -t 10 -rp "Next phase in 10 s (Enter = now, q = stop): " a; [ "${a:-}" = q ] && { echo "Resume later: qwsl $dir $((n+1))"; exit 0; }; }
     else
+      [ -f "$done_f" ] && { echo; echo "Phase $n said it finished, but on disk:"; echo "$bad"; }
       echo; read -rp "Phase $n closed WITHOUT finishing. r = repeat it, Enter = next phase, q = stop: " a
       case "$a" in r) exec "$0" "$dir" "$n";; q) echo "Resume later: qwsl $dir $n"; exit 0;; esac
     fi ;;

@@ -30,14 +30,16 @@ npm i -g @qwen-code/qwen-code
 | `qws [args]` | Qwen Code (`--yolo`) on Strata |
 | `qwsl phases/` | Run `phases/*.md` in name order, one new qwen session per phase, visible console, auto-advance |
 | `qwsl -m phases/` | Same, but you type `/quit` to go to the next phase |
-| `qwsl -a phases/` | Headless, logs in `phases/logs/`, stops at the first failed phase |
+| `qwsl -a phases/` | Headless, logs in `phases/logs/`, repeats a phase once if its files are missing, stops at the first failed phase |
 | `qwsl phases/ 3` | Start at phase 3 |
 
 Workflow:
 
-1. Run `qws` with [prompts/master-prompt.md](prompts/master-prompt.md). It writes `PLAN.md` and `phases/NN-*.md`.
+1. Run `qws` with [prompts/master-prompt.md](prompts/master-prompt.md). It writes `SPEC.md` (your goal word for word), `PLAN.md` and `phases/NN-*.md`; the last phase reviews the work against `SPEC.md`.
 2. Review the plan.
 3. Run `qwsl phases/`.
+
+After each phase `qwsl` checks the disk instead of trusting the model: the files in the phase's `FILES: a.js, b.html` line must exist and not be empty, and `PLAN.md` must have been updated.
 
 ## Results
 
