@@ -39,6 +39,8 @@ Workflow:
 2. Review the plan.
 3. Run `qwsl phases/`.
 
+For visual work (3D scene, web page), put reference photos in `refs/` and start Strata with `strata-up vision`. The plan then compares previews with the photos in each visual phase and adds two rounds of review (an outside critic session) and fix. It looks better but takes longer: in one run each, a Blender orrery took 12 h 26 min instead of 4 h 21 min. The critics did not catch hidden mechanical errors, so ask for concrete checks for those.
+
 After each phase `qwsl` checks the disk instead of trusting the model: the files in the phase's `FILES: a.js, b.html` line must exist and not be empty, and `PLAN.md` must have been updated.
 
 Strata cuts a reply's thinking at 32K tokens. So that Qwen doesn't think the same thing again, `qwsl` tells every phase to:
