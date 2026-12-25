@@ -6,14 +6,15 @@
 #   glmq fix        # Glimmer solves the problems you wrote in bugs.md, then a second session looks for what the fix broke
 # Steps: plan -> build -> review -> (only if the review wrote fixes/) fix -> review2
 # If Qwen4 fails a phase, Glimmer finishes that phase and Qwen4 goes on with the next one.
-# State and logs: .flow/ . Copies of the project after the build and after the review: ~/.cache/glmq/<folder>/
-# Each "glmq fix" is a round, .flow/fix-N/ ; the copy before it is ~/.cache/glmq/<folder>/before-fix-N
+# State and logs: .flow/ . Copies of the project after the build and after the review: ~/.cache/glmq/<folder>-<id>/ (the id comes from the full path)
+# Each "glmq fix" is a round, .flow/fix-N/ ; the copy before it is ~/.cache/glmq/<folder>-<id>/before-fix-N
 # Prompts: prompts/glm-plan.md, glm-review.md, glm-fix.md and glm-fix-check.md
 set -u
 R=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # the repo, when this file is in its bin/ or linked from there
 G=${GLIMMER_HOME:-$R/glimmer}; [ -d "$G" ] || G=~/experiments/glimmer
 P=${GLMQ_PROMPTS:-$R/prompts}; [ -d "$P" ] || P=~/prompts
 F=.flow; C=~/.cache/glmq; S=http://127.0.0.1:8080; L=http://127.0.0.1:8139
+B=$C/$(basename "$PWD")-$(pwd -P | md5sum | head -c 8)   # copies of this project; the id keeps folders with the same name apart
 steps() { for s in plan build review fix review2; do [ -e $F/$s.done ] && echo "[x] $s  $(cat $F/$s.done)" || echo "[ ] $s"; done
   local d; for d in $(ls -d $F/fix-*/ 2>/dev/null | sort -V); do for s in fix check; do [ -e $d$s.done ] && echo "[x] $(basename $d) $s  $(cat $d$s.done)" || echo "[ ] $(basename $d) $s"; done; done; }
 [ "${1:-}" = status ] && { steps; tail -3 $F/flow.log 2>/dev/null; exit; }
@@ -70,15 +71,19 @@ Read SPEC.md, PLAN.md, $k and the existing code, then finish that phase complete
 }
 step() { [ -e "$F/$1.done" ] && return 1; say "== $1"; T=$(date +%s); }
 ok() { local m=$((($(date +%s)-T)/60)); echo "$(date '+%F %T'), $m min" >"$F/$1.done"; say "== $1 done, $m min"; }
-snap() { local d=$C/$(basename "$PWD")/$1; rm -rf "$d"; mkdir -p "$d"; tar cf - --exclude=node_modules --exclude=./.flow . | tar xf - -C "$d"; }
+snap() { local d=$B/$1; rm -rf "$d"; mkdir -p "$d"; tar cf - --exclude=node_modules --exclude=./.flow . | tar xf - -C "$d"; }
 
 fix_round() {
   local n=1 r d sum0; while [ -e "$F/fix-$n/check.done" ]; do n=$((n+1)); done
-  r=$F/fix-$n; d=$C/$(basename "$PWD")/before-fix-$n
+  r=$F/fix-$n; d=$B/before-fix-$n
   if [ ! -e "$r/bugs.md" ]; then
     [ $n = 1 ] || ! cmp -s bugs.md "$F/fix-$((n-1))/bugs.md" || { echo "glmq: this bugs.md was already done in round $((n-1)). Write the new problems in it and run glmq fix again"; exit 1; }
-    snap "before-fix-$n"; mkdir -p "$r"; cp bugs.md "$r/bugs.md"   # copied last: a round exists only once its copy is complete
-  elif ! cmp -s bugs.md "$r/bugs.md"; then say "going on with unfinished round $n; the changes to bugs.md will need another glmq fix"; fi
+    snap "before-fix-$n"; mkdir -p "$r"; echo "$d" >"$r/copy"; cp bugs.md "$r/bugs.md"   # copied last: a round exists only once its copy is complete
+  else
+    [ ! -s "$r/copy" ] || d=$(cat "$r/copy")   # still right if the project folder was moved
+    [ -d "$d" ] || die "the copy from before round $n is missing: $d"
+    cmp -s bugs.md "$r/bugs.md" || say "going on with unfinished round $n; the changes to bugs.md will need another glmq fix"
+  fi
   sum0=$(md5sum "$d/SPEC.md" 2>/dev/null | cut -d' ' -f1)
   spec_same() { [ "$sum0" = "$(md5sum SPEC.md 2>/dev/null | cut -d' ' -f1)" ] || { [ -n "$sum0" ] && cp "$d/SPEC.md" SPEC.md; say "warning: Glimmer changed SPEC.md, the original is back"; }; }
   if step "fix-$n/fix"; then
