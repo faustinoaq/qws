@@ -33,3 +33,5 @@ qwen-strata() {
   QWEN_CODE_SUPPRESS_YOLO_WARNING=1 qwen --yolo "$@"
 }
 alias qws='qwen-strata'
+# qws-blender - the same with Blender connected (MCP server mcp-for-blender, needs uvx). Apart from qws because it adds ~20 s to each start.
+qws-blender() { qwen-strata --mcp-config '{"mcpServers":{"blender":{"command":"uvx","args":["mcp-for-blender"]}}}' "$@"; }

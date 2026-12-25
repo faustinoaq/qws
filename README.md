@@ -30,10 +30,12 @@ npm i -g @qwen-code/qwen-code
 | `strata-up [vision]` | Start or restart Strata and wait until the API answers |
 | `strata-down` | Stop Strata |
 | `qws [args]` | Qwen Code (`--yolo`) on Strata |
+| `qws-blender [args]` | Same, with Blender connected ([mcp-for-blender](https://pypi.org/project/mcp-for-blender/), needs `uvx`); starting takes about 20 s longer |
 | `qwsl phases/` | Run `phases/*.md` in name order, one new qwen session per phase, visible console, auto-advance |
 | `qwsl -m phases/` | Same, but you type `/quit` to go to the next phase |
 | `qwsl -a phases/` | Headless, logs in `phases/logs/`, repeats a phase once if its files are missing, stops at the first failed phase |
 | `qwsl phases/ 3` | Start at phase 3 |
+| `qwsl -b phases/` | With Blender connected; goes with any mode, for example `qwsl -b -a phases/` |
 
 Workflow:
 
@@ -51,6 +53,13 @@ Strata cuts a reply's thinking at 32K tokens. So that Qwen doesn't think the sam
 - calculate with a small script instead of by hand, unless the phase forbids running code
 
 With `-a`, a phase whose thinking is cut 3 times in a row without any file changing is closed and continued in a new session, up to 2 times. There is no time limit.
+
+Two problems of Qwen Code 0.30.3 that the scripts work around:
+
+- Sometimes the model stops in the middle of its thinking, and Qwen Code takes the empty reply as a finished job. `qwsl` (except with `-m`) and `glmq` notice it and continue the same session, up to 2 times.
+- Qwen Code puts a space before every `@` in a prompt, which breaks addresses like `chart.js@4.4.1`. `qwsl` saves a phase that has an `@` in `phases/logs/prompt-NN.md` and tells Qwen to read that file. It doesn't fix prompts you give to `qws` or `glm` directly.
+
+The settings here turn off Qwen Code's automatic memory: it made one more model request after each session. Notes it saved earlier are no longer read.
 
 ## Optional: glmq (Muse Glimmer 1.5 + Qwen4)
 

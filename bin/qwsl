@@ -6,6 +6,7 @@
 #   qwsl -m phases/     # manual: visible console, YOU type /quit to go to the next phase
 #   qwsl -a phases/     # headless: no console, output to screen + phases/logs/, stops if a phase fails
 #   qwsl phases/ 3      # start from phase 3 (works with any mode)
+#   qwsl -b phases/     # with Blender connected (its MCP server, needs uvx); goes with any mode: qwsl -b -a phases/
 # Phase files: phases/01-*.md, phases/02-*.md, ... (sorted by name). Needs Strata running (strata-up).
 # Auto-advance: qwsl appends to each prompt "when done and verified, create phases/.done-NN";
 # when that file appears, qwsl closes qwen and opens the next phase.
@@ -16,10 +17,17 @@
 # phases/logs/progress-NN.md, so a cut, a context summary or a new session can continue from there.
 # Stuck phase (-a only): 3 cuts in a row without any project file changing = qwsl closes the session and opens a new one
 # that continues from the progress file, up to 2 times per phase. This is not a time limit: a phase that writes is never closed.
+# Empty reply: sometimes the model stops in the middle of its thinking and qwen takes that as finished. qwsl looks for it in the
+# session log and continues the same session, up to 2 times per phase (not in -m, where you are at the console).
+# "@" in a phase: qwen puts a space before every @ of a prompt (chart.js@4 -> chart.js @4). Such a prompt goes to
+# phases/logs/prompt-NN.md and qwen gets the order to read that file. A phase can say "read @SPEC.md", but nothing gets attached.
 set -u
-mode=watch
-case "${1:-}" in -a) mode=auto; shift;; -m) mode=manual; shift;; esac
-dir=${1:?usage: qwsl [-a|-m] <folder-with-phase-prompts> [start-number]}; dir=${dir%/}; from=${2:-1}
+mode=watch; flags=; mcp=()
+while :; do case "${1:-}" in
+  -a) mode=auto;; -m) mode=manual;;
+  -b) mcp=(--mcp-config '{"mcpServers":{"blender":{"command":"uvx","args":["mcp-for-blender"]}}}');;
+  *) break;; esac; flags="$flags$1 "; shift; done
+dir=${1:?usage: qwsl [-b] [-a|-m] <folder-with-phase-prompts> [start-number]}; dir=${dir%/}; from=${2:-1}
 url=${STRATA_URL:-http://127.0.0.1:8080}
 curl -s -m5 "$url/health" | grep -q '"loaded": true' || { echo "Strata is not answering on $url - run strata-up first"; exit 1; }
 export OPENAI_API_KEY=strata-local OPENAI_BASE_URL="$url/v1" OPENAI_MODEL=qwen4-35b-a3b-gsq-rco-iq3_xxs QWEN_CODE_SUPPRESS_YOLO_WARNING=1
@@ -46,11 +54,27 @@ WORKING RULES (from qwsl, the script that runs the phases):
 - Don't save these rules or this progress in your long-term memory: qwsl gives them to every phase.
 R
 }
+empty_reply() {   # true if the session's last message is a model reply with only thinking: no text and no tool call. $1 = session id, $2 = qwen home,
+  # $3 = usage: only if the server closed the reply itself (a reply you stop with Esc has no token count)
+  local c; c=$(find "$2/projects" -name "$1.jsonl" -path '*/chats/*' 2>/dev/null | head -1); [ -n "$c" ] || return 1
+  node -e '
+    const m = require("fs").readFileSync(process.argv[1], "utf8").split("\n").filter(l => /"type":"(user|assistant)"/.test(l))
+      .flatMap(l => { try { return [JSON.parse(l)] } catch { return [] } }).filter(r => r.type === "user" || r.type === "assistant").pop();
+    const parts = m?.message?.parts ?? [];
+    process.exit(m?.type === "assistant" && (!process.argv[2] || m.usageMetadata) && !parts.some(p => p.functionCall || (!p.thought && p.text?.trim())) ? 0 : 1)' "$c" "${3:-}"
+}
+nudge='Your last reply stopped in the middle of your thinking: it had no text and no tool call, so nothing was done. The task is not finished. Continue from where you were and really call your tools. If everything was already finished and checked, say so.'
+safe_prompt() {   # $1 = prompt; prints it, or if it has an @, saves it and prints the order to read it (qwen would change the text)
+  case "$1" in *@*) ;; *) printf '%s' "$1"; return;; esac
+  printf '%s\n' "$1" > "$dir/logs/prompt-$nn.md"
+  printf '%s' "Your complete instructions are in the file $dir/logs/prompt-$nn.md. Read the whole file first, then follow it exactly. If you lose its details later, read it again."
+}
 killtree() { local c; for c in $(pgrep -P "$1"); do killtree "$c"; done; kill -TERM "$1" 2>/dev/null; }
 count_cuts() { grep -F "$cut_mark" "$1" | grep '"thought":true' | grep -vc chat_compression; }
 watch_stuck() {   # $1 = qwen pid file, $2 = session id; closes qwen after max_cuts thinking cuts without a file change
   local pid chat='' cuts base=0 seen=0
   touch "$stamp.move"
+  chat=$(find ~/.qwen/projects -name "$2.jsonl" 2>/dev/null | head -1); [ -z "$chat" ] || base=$(count_cuts "$chat")   # continued session: old cuts don't count
   while sleep "$poll"; do
     pid=$(cat "$1" 2>/dev/null); [ -n "$pid" ] || continue; kill -0 "$pid" 2>/dev/null || return
     [ -n "$chat" ] || chat=$(find ~/.qwen/projects -name "$2.jsonl" 2>/dev/null | head -1); [ -n "$chat" ] || continue
@@ -86,15 +110,17 @@ for f in "${files[@]}"; do
   auto)
     log="$dir/logs/$(basename "$f" .md).log"
     base_prompt="$(cat "$f")
-$(rules "$prog")"; prompt=$base_prompt; lies=0; stuck=0; pidf=$stamp.pid
+$(rules "$prog")"; prompt=$base_prompt; lies=0; stuck=0; empty=0; resume=; pidf=$stamp.pid
     while :; do
-      sid=$(cat /proc/sys/kernel/random/uuid); rm -f "$stamp.stuck" "$pidf"
+      if [ -n "$resume" ]; then how=(--resume "$sid"); text=$nudge
+      else sid=$(cat /proc/sys/kernel/random/uuid); how=(--session-id "$sid"); text=$(safe_prompt "$prompt"); fi
+      resume=; rm -f "$stamp.stuck" "$pidf"
       watch_stuck "$pidf" "$sid" & wpid=$!
-      ( echo $BASHPID > "$pidf"; exec qwen --yolo --session-id "$sid" "$prompt" ) 2>&1 | tee "$log"; rc=${PIPESTATUS[0]}
+      ( echo $BASHPID > "$pidf"; exec qwen --yolo "${mcp[@]}" "${how[@]}" "$text" ) 2>&1 | tee "$log"; rc=${PIPESTATUS[0]}
       killtree $wpid; wait $wpid 2>/dev/null
       if [ -f "$stamp.stuck" ]; then
         stuck=$((stuck+1)); echo; echo "Phase $n is stuck: its thinking was cut $max_cuts times in a row and no file changed."
-        [ $stuck = 3 ] && { echo "Phase $n FAILED: stuck in 3 sessions. Split it into smaller phases, then: qwsl -a $dir $n"; exit 1; }
+        [ $stuck = 3 ] && { echo "Phase $n FAILED: stuck in 3 sessions. Split it into smaller phases, then: qwsl $flags$dir $n"; exit 1; }
         echo "--- new session for phase $n  ($(date +%T)) ---"
         prompt="$base_prompt
 
@@ -103,10 +129,16 @@ $([ -s "$prog" ] && echo "Its progress is in $prog: read it and continue from th
 Take one small piece at a time and write its result to $prog before you think about the next one."
         log="$dir/logs/$(basename "$f" .md)-new$((lies+stuck)).log"; continue
       fi
-      [ "$rc" != 0 ] && { echo "Phase $n FAILED (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; }
+      [ "$rc" != 0 ] && { echo "Phase $n FAILED (see $log). Fix it, then: qwsl $flags$dir $n"; exit 1; }
+      if empty_reply "$sid" ~/.qwen; then
+        empty=$((empty+1)); echo; echo "Phase $n: the model stopped in the middle of its thinking, without an answer."
+        [ $empty = 3 ] && { echo "Phase $n FAILED: it happened 3 times (see $log). Try again: qwsl $flags$dir $n"; exit 1; }
+        echo "--- continuing the same session  ($(date +%T)) ---"; resume=1
+        log="$dir/logs/$(basename "$f" .md)-continue$empty.log"; continue
+      fi
       bad=$(problems "$f"); [ -z "$bad" ] && { echo "ok -> $log"; close_progress; break; }
       echo; echo "Phase $n said it finished, but on disk:"; echo "$bad"
-      lies=$((lies+1)); [ $lies = 2 ] && { echo "Phase $n FAILED the disk check twice (see $log). Fix it, then: qwsl -a $dir $n"; exit 1; }
+      lies=$((lies+1)); [ $lies = 2 ] && { echo "Phase $n FAILED the disk check twice (see $log). Fix it, then: qwsl $flags$dir $n"; exit 1; }
       echo "--- repeating phase $n once  ($(date +%T)) ---"; log="$dir/logs/$(basename "$f" .md)-new$((lies+stuck)).log"; touch "$stamp"
       prompt="$base_prompt
 
@@ -115,10 +147,10 @@ $bad
 Don't trust its claims. Look at what is really on disk, do the missing work by really calling your file tools, and check that the files are there before you finish."
     done ;;
   manual)
-    qwen --yolo -i "$(cat "$f")
-$(rules "$prog")"
+    qwen --yolo "${mcp[@]}" -i "$(safe_prompt "$(cat "$f")
+$(rules "$prog")")"
     bad=$(problems "$f"); [ -z "$bad" ] && close_progress; [ -n "$bad" ] && { echo; echo "WARNING, phase $n on disk:"; echo "$bad"; }
-    [ "$n" -lt "$total" ] && { read -rp "Phase $n done. Enter = next phase, q = stop: " a; [ "$a" = q ] && { echo "Resume later: qwsl -m $dir $((n+1))"; exit 0; }; } ;;
+    [ "$n" -lt "$total" ] && { read -rp "Phase $n done. Enter = next phase, q = stop: " a; [ "$a" = q ] && { echo "Resume later: qwsl $flags$dir $((n+1))"; exit 0; }; } ;;
   watch)
     prompt="$(cat "$f")
 $(rules "$prog")
@@ -126,22 +158,34 @@ $(rules "$prog")
 IMPORTANT (loop control): when this phase is completely finished AND its verification passed,
 as your very last action run: touch $done_f
 Do not create that file if something is still failing; instead explain the problem and wait."
-    pidf=$(mktemp)
+    sid=$(cat /proc/sys/kernel/random/uuid); how=(--session-id "$sid"); text=$(safe_prompt "$prompt"); empty=0
+    while :; do
+    pidf=$(mktemp); rm -f "$stamp.empty"
     # watcher: when the done-file appears, give qwen a moment to finish its message, then close it
-    ( until [ -f "$done_f" ]; do sleep 2; [ -s "$pidf" ] && ! kill -0 "$(cat "$pidf")" 2>/dev/null && exit; done
+    # and when a reply ended empty and nothing moved for 30 s, close it too, to continue the session
+    ( i=0; quiet=0
+      until [ -f "$done_f" ]; do sleep 2; [ -s "$pidf" ] && ! kill -0 "$(cat "$pidf")" 2>/dev/null && exit
+        i=$((i+1)); [ $empty -lt 2 ] && [ $((i%5)) = 0 ] || continue
+        if empty_reply "$sid" ~/.qwen usage; then quiet=$((quiet+1)); else quiet=0; fi
+        [ $quiet -ge 4 ] && { touch "$stamp.empty"; break; }
+      done
       sleep 6; kill -TERM "$(cat "$pidf")" 2>/dev/null ) &
     wpid=$!
-    ( echo $BASHPID > "$pidf"; exec qwen --yolo -i "$prompt" )
+    ( echo $BASHPID > "$pidf"; exec qwen --yolo "${mcp[@]}" "${how[@]}" -i "$text" )
     kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; rm -f "$pidf"
     stty sane 2>/dev/null; printf '\e[?25h\e[?1049l'   # restore terminal after the TUI is closed
+    [ -f "$stamp.empty" ] && [ ! -f "$done_f" ] || break
+    empty=$((empty+1)); how=(--resume "$sid"); text=$nudge
+    echo; echo "Phase $n: the model stopped in the middle of its thinking. Continuing the same session  ($(date +%T))"
+    done
     bad=$(problems "$f")
     if [ -f "$done_f" ] && [ -z "$bad" ]; then
       close_progress; echo; echo ">>> Phase $n done ($(date +%T))."
-      [ "$n" -lt "$total" ] && { read -t 10 -rp "Next phase in 10 s (Enter = now, q = stop): " a; [ "${a:-}" = q ] && { echo "Resume later: qwsl $dir $((n+1))"; exit 0; }; }
+      [ "$n" -lt "$total" ] && { read -t 10 -rp "Next phase in 10 s (Enter = now, q = stop): " a; [ "${a:-}" = q ] && { echo "Resume later: qwsl $flags$dir $((n+1))"; exit 0; }; }
     else
       [ -f "$done_f" ] && { echo; echo "Phase $n said it finished, but on disk:"; echo "$bad"; }
       echo; read -rp "Phase $n closed WITHOUT finishing. r = repeat it, Enter = next phase, q = stop: " a
-      case "$a" in r) exec "$0" "$dir" "$n";; q) echo "Resume later: qwsl $dir $n"; exit 0;; esac
+      case "$a" in r) exec "$0" $flags "$dir" "$n";; q) echo "Resume later: qwsl $flags$dir $n"; exit 0;; esac
     fi ;;
   esac
 done

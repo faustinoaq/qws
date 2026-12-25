@@ -34,6 +34,10 @@
     "enableFollowupSuggestions": false,
     "hideTips": true
   },
+  "memory": {
+    "enableManagedAutoMemory": false,
+    "enableManagedAutoDream": false
+  },
   "context": {
     "fileName": [
       "AGENTS.md",

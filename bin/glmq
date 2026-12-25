@@ -45,11 +45,32 @@ use_strata() {
   local i; for i in $(seq 180); do strata_ok && return; sleep 5; done   # an engine update can take several minutes
   die "Strata is not answering"
 }
-glimmer() {   # $1 = log name, $2 = prompt
+empty_reply() {   # true if the session's last message is a model reply with only thinking: no text and no tool call. $1 = session id, $2 = qwen home
+  local c; c=$(find "$2/projects" -name "$1.jsonl" -path '*/chats/*' 2>/dev/null | head -1); [ -n "$c" ] || return 1
+  node -e '
+    const m = require("fs").readFileSync(process.argv[1], "utf8").split("\n").filter(l => /"type":"(user|assistant)"/.test(l))
+      .flatMap(l => { try { return [JSON.parse(l)] } catch { return [] } }).filter(r => r.type === "user" || r.type === "assistant").pop();
+    const parts = m?.message?.parts ?? [];
+    process.exit(m?.type === "assistant" && !parts.some(p => p.functionCall || (!p.thought && p.text?.trim())) ? 0 : 1)' "$c"
+}
+nudge='Your last reply stopped in the middle of your thinking: it had no text and no tool call, so nothing was done. The task is not finished. Continue from where you were and really call your tools. If everything was already finished and checked, say so.'
+glimmer() {   # $1 = log name, $2 = prompt. An empty reply (stopped while thinking) is not a finished session: continue it, up to 2 times
+  local sid rc i; sid=$(cat /proc/sys/kernel/random/uuid)
+  glimmer_run "$1" "$2" --session-id "$sid"; rc=$?
+  for i in 1 2; do
+    [ $rc = 0 ] && empty_reply "$sid" "$G/qwen-home" || return $rc
+    say "  Glimmer stopped in the middle of its thinking, continuing the same session ($i of 2)"
+    glimmer_run "$1" "$nudge" --resume "$sid"; rc=$?
+  done
+  [ $rc = 0 ] && empty_reply "$sid" "$G/qwen-home" && return 1
+  return $rc
+}
+glimmer_run() {   # $1 = log name, $2 = prompt, the rest = options for qwen
+  local log=$1 text=$2; shift 2
   use_glimmer
   QWEN_HOME=$G/qwen-home OPENAI_API_KEY=local OPENAI_BASE_URL=$L/v1 OPENAI_MODEL=glimmer QWEN_CODE_SUPPRESS_YOLO_WARNING=1 \
   QWEN_STREAM_IDLE_TIMEOUT_MS=1800000 QWEN_STREAM_MAX_LIFETIME_MS=7200000 \
-    qwen --yolo -m glimmer "$2" </dev/null 2>&1 9>&- | tee -a "$F/$1.log"; return "${PIPESTATUS[0]}"
+    qwen --yolo -m glimmer "$@" "$text" </dev/null 2>&1 9>&- | tee -a "$F/$log.log"; return "${PIPESTATUS[0]}"
 }
 build() {   # $1 = folder with phases. Finished phases are remembered in .flow/, so a rerun goes on from the next one
   local n=0 f k; f=$(ls "$1"/*.md | sort)
