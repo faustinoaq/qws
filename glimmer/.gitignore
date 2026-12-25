@@ -1,0 +1,6 @@
+models/
+src/
+download.log
+qwen-home/*
+!qwen-home/settings.json
+!qwen-home/AGENTS.md

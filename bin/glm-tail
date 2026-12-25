@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""glm-tail: follow Glimmer's live text in the terminal (thinking dimmed, answer normal).
+Usage: glm-tail [--no-think]"""
+import json, re, sys, time, urllib.request
+URL = "http://127.0.0.1:8139"
+SHOW = "--no-think" not in sys.argv
+DIM, RST, B = "\033[2m", "\033[0m", "\033[1m"
+HEAD = re.compile(r"(?:<\|start\|>assistant)?( to=[^<]*)?<\|message\|>")
+
+
+def render(text, busy):
+    """[(is_thinking, text)] from the raw stream: '<|start|>assistant to=WHO<|message|>BODY<|eom|>'"""
+    out, heads = [], list(HEAD.finditer(text))
+    for k, h in enumerate(heads):
+        body = text[h.end():heads[k + 1].start() if k + 1 < len(heads) else len(text)]
+        done = "<|eom|>" in body or "<|eot|>" in body or k + 1 < len(heads)
+        body = re.split(r"<\|", body)[0] if done else body
+        if not done and busy:
+            body = body[:max(0, len(body) - 12)]        # a tag may be half written
+        who = (h.group(1) or "").replace(" to=", "").strip()
+        label = "" if who in ("self", "user", "") else f"[tool {who}] "
+        out.append((who == "self", label + body + ("\n" if done else "")))
+    return out
+
+
+def clip(out, pos):
+    for think, t in out:
+        if pos < len(t):
+            yield think, t[pos:]
+        pos = max(0, pos - len(t))
+
+
+def slot():
+    with urllib.request.urlopen(URL + "/slots", timeout=30) as r:
+        return json.load(r)[0]
+
+
+def main():
+    try:
+        s = slot()
+    except Exception as e:
+        sys.exit(f"glm-tail: Glimmer is not answering at {URL} ({e}). Start it with glm.")
+    if "generated" not in s and s.get("id_task", -1) >= 0:
+        sys.exit("glm-tail: live text is off. Restart Glimmer: glm-stop, then glm.")
+    print(f"{B}following Glimmer (Ctrl+C to stop){RST}", flush=True)
+    task, pos, reading = None, 0, False
+    while True:
+        try:
+            s = slot()
+        except Exception:
+            time.sleep(2); continue
+        text, busy = s.get("generated") or "", s.get("is_processing")
+        if s.get("id_task") != task and busy:
+            task, pos, reading = s.get("id_task"), 0, True
+            print(f"\n\n{B}── {time.strftime('%H:%M:%S')} request {task} ──{RST}", flush=True)
+        if task is None or s.get("id_task") != task:
+            time.sleep(1); continue
+        n = (s.get("next_token") or [{}])[0].get("n_decoded", 0)
+        if busy and not n:
+            if reading:
+                print(f"{DIM}[reading the prompt...]{RST}", flush=True); reading = False
+            time.sleep(1); continue
+        out = render(text, busy)
+        for think, t in clip(out, pos):
+            if not think: sys.stdout.write(t)
+            elif SHOW: sys.stdout.write(DIM + t + RST)
+        sys.stdout.flush(); pos = max(pos, sum(len(t) for _, t in out))
+        time.sleep(1)
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    print(RST)

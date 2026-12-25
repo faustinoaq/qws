@@ -1,0 +1,26 @@
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1,4 +1,6 @@
+ #include "ggml-cuda.h"
++#include <chrono>
++#include <thread>
+ #include "ggml-impl.h"
+ #include "ggml-backend-impl.h"
+ 
+@@ -807,7 +809,15 @@
+                 access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+                 access.location.id = physical_device;
+                 access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+-                CU_CHECK(cuMemSetAccess(start_ptr, reserve_size, &access, 1));
++                // WSL: the driver can answer "not ready" while work is in flight or memory is being paged in
++                CUresult res = cuMemSetAccess(start_ptr, reserve_size, &access, 1);
++                for (int i = 0; res == CUDA_ERROR_NOT_READY && i < 200; ++i) {
++                    if (i == 0) { GGML_LOG_WARN("%s: cuMemSetAccess not ready, waiting\n", __func__); }
++                    (void) cuCtxSynchronize();
++                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
++                    res = cuMemSetAccess(start_ptr, reserve_size, &access, 1);
++                }
++                CU_CHECK(res);
+             }
+ 
+             // add to the pool

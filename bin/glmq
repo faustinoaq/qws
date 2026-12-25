@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# glmq - Glimmer plans, Qwen4 builds (qwsl), Glimmer reviews. One model at a time on the GPU; it swaps them by itself.
+# Usage (inside the project folder, with the request written in SPEC.md):
+#   glmq            # start, or continue where it stopped (power cut, Ctrl+C, error)
+#   glmq status     # which steps are done
+#   glmq fix        # Glimmer solves the problems you wrote in bugs.md, then a second session looks for what the fix broke
+# Steps: plan -> build -> review -> (only if the review wrote fixes/) fix -> review2
+# If Qwen4 fails a phase, Glimmer finishes that phase and Qwen4 goes on with the next one.
+# State and logs: .flow/ . Copies of the project after the build and after the review: ~/.cache/glmq/<folder>/
+# Each "glmq fix" is a round, .flow/fix-N/ ; the copy before it is ~/.cache/glmq/<folder>/before-fix-N
+# Prompts: prompts/glm-plan.md, glm-review.md, glm-fix.md and glm-fix-check.md
+set -u
+R=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # the repo, when this file is in its bin/ or linked from there
+G=${GLIMMER_HOME:-$R/glimmer}; [ -d "$G" ] || G=~/experiments/glimmer
+P=${GLMQ_PROMPTS:-$R/prompts}; [ -d "$P" ] || P=~/prompts
+F=.flow; C=~/.cache/glmq; S=http://127.0.0.1:8080; L=http://127.0.0.1:8139
+steps() { for s in plan build review fix review2; do [ -e $F/$s.done ] && echo "[x] $s  $(cat $F/$s.done)" || echo "[ ] $s"; done
+  local d; for d in $(ls -d $F/fix-*/ 2>/dev/null | sort -V); do for s in fix check; do [ -e $d$s.done ] && echo "[x] $(basename $d) $s  $(cat $d$s.done)" || echo "[ ] $(basename $d) $s"; done; done; }
+[ "${1:-}" = status ] && { steps; tail -3 $F/flow.log 2>/dev/null; exit; }
+case "${1:-}" in ""|fix) ;; *) echo "usage: glmq | glmq status | glmq fix"; exit 1;; esac
+[ "${1:-}" != fix ] || [ -s bugs.md ] || { echo "glmq: write the problems in bugs.md first, one per point: what you do, what happens, what you expected"; exit 1; }
+[ "${1:-}" = fix ] || [ -s SPEC.md ] || { echo "glmq: write the request in SPEC.md first"; exit 1; }
+mkdir -p $F "$C/bin"
+exec 9>$F/lock; flock -n 9 || { echo "glmq is already running in this folder"; exit 1; }
+say() { echo "[$(date '+%F %T')] $*" | tee -a $F/flow.log; }
+die() { say "STOPPED: $*. Run the same command again to continue."; exit 1; }
+# our own qwen: no subagents (they would reset the only context) and no Blender; it must never call itself
+Q=$(which -a qwen | grep -vxF "$C/bin/qwen" | head -1); [ -n "$Q" ] || die "qwen not found"
+printf '#!/bin/sh\nexec "%s" --exclude-tools agent --disable-mcp-server blender "$@"\n' "$Q" >"$C/bin/qwen"; chmod +x "$C/bin/qwen"; export PATH="$C/bin:$PATH"
+
+strata_ok() { curl -s -m 5 $S/health | grep -q '"loaded": true'; }
+glimmer_ok() { curl -sf -m 3 $L/health >/dev/null; }
+use_glimmer() {
+  glimmer_ok && return
+  curl -s -m 3 $S/health >/dev/null && { say "stopping Strata"; timeout 120 bash -ic strata-down </dev/null >/dev/null 2>&1 9>&-; }
+  local i free; for i in $(seq 12); do free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits); [ "$free" -ge 11500 ] && break; sleep 5; done
+  [ "$free" -ge 11500 ] || die "Glimmer needs 11500 MiB of free VRAM and there are $free: close Chrome or other programs"
+  say "starting Glimmer"; "$G/glimmer.sh" start >/dev/null || die "Glimmer did not start"
+}
+use_strata() {
+  strata_ok && return
+  "$G/glimmer.sh" stop 2>/dev/null; sleep 5; say "starting Strata"
+  timeout 300 bash -ic strata-up </dev/null >/dev/null 2>&1 9>&-
+  local i; for i in $(seq 180); do strata_ok && return; sleep 5; done   # an engine update can take several minutes
+  die "Strata is not answering"
+}
+glimmer() {   # $1 = log name, $2 = prompt
+  use_glimmer
+  QWEN_HOME=$G/qwen-home OPENAI_API_KEY=local OPENAI_BASE_URL=$L/v1 OPENAI_MODEL=glimmer QWEN_CODE_SUPPRESS_YOLO_WARNING=1 \
+  QWEN_STREAM_IDLE_TIMEOUT_MS=1800000 QWEN_STREAM_MAX_LIFETIME_MS=7200000 \
+    qwen --yolo -m glimmer "$2" </dev/null 2>&1 9>&- | tee -a "$F/$1.log"; return "${PIPESTATUS[0]}"
+}
+build() {   # $1 = folder with phases. Finished phases are remembered in .flow/, so a rerun goes on from the next one
+  local n=0 f k; f=$(ls "$1"/*.md | sort)
+  local total; total=$(echo "$f" | wc -l)
+  while IFS= read -r k <&3; do
+    n=$((n+1)); local b=$1-$(basename "$k" .md); [ -e "$F/$b.ok" ] && continue
+    use_strata; mkdir -p "$F/run/$b"; say "$1 $n/$total: $(basename "$k")"
+    cp "$k" "$F/run/$b/"   # one phase per qwsl call, each in its own folder, so that every phase is recorded and keeps its own progress file
+    if qwsl -a "$F/run/$b/" </dev/null >>"$F/$1.log" 2>&1 9>&-; then say "  ok (Qwen4)"
+    else
+      strata_ok || die "Strata went down during $k"
+      say "  Qwen4 failed it, Glimmer finishes it"
+      glimmer rescue "Another model tried the phase in $k and failed; its work is still in the folder and may be half done or wrong.
+Read SPEC.md, PLAN.md, $k and the existing code, then finish that phase completely: only its scope, its check must pass, and mark it in PLAN.md. Never use or stop ports 8080 and 8139." || die "Glimmer failed $k"
+      say "  ok (Glimmer)"
+    fi
+    date '+%F %T' >"$F/$b.ok"
+  done 3<<<"$f"
+}
+step() { [ -e "$F/$1.done" ] && return 1; say "== $1"; T=$(date +%s); }
+ok() { local m=$((($(date +%s)-T)/60)); echo "$(date '+%F %T'), $m min" >"$F/$1.done"; say "== $1 done, $m min"; }
+snap() { local d=$C/$(basename "$PWD")/$1; rm -rf "$d"; mkdir -p "$d"; tar cf - --exclude=node_modules --exclude=./.flow . | tar xf - -C "$d"; }
+
+fix_round() {
+  local n=1 r d sum0; while [ -e "$F/fix-$n/check.done" ]; do n=$((n+1)); done
+  r=$F/fix-$n; d=$C/$(basename "$PWD")/before-fix-$n
+  if [ ! -e "$r/bugs.md" ]; then
+    [ $n = 1 ] || ! cmp -s bugs.md "$F/fix-$((n-1))/bugs.md" || { echo "glmq: this bugs.md was already done in round $((n-1)). Write the new problems in it and run glmq fix again"; exit 1; }
+    snap "before-fix-$n"; mkdir -p "$r"; cp bugs.md "$r/bugs.md"   # copied last: a round exists only once its copy is complete
+  elif ! cmp -s bugs.md "$r/bugs.md"; then say "going on with unfinished round $n; the changes to bugs.md will need another glmq fix"; fi
+  sum0=$(md5sum "$d/SPEC.md" 2>/dev/null | cut -d' ' -f1)
+  spec_same() { [ "$sum0" = "$(md5sum SPEC.md 2>/dev/null | cut -d' ' -f1)" ] || { [ -n "$sum0" ] && cp "$d/SPEC.md" SPEC.md; say "warning: Glimmer changed SPEC.md, the original is back"; }; }
+  if step "fix-$n/fix"; then
+    glimmer "fix-$n/fix" "Read $P/glm-fix.md and follow it exactly. The bug file is $r/bugs.md.
+If a previous session was interrupted, its work is still in the folder: compare with the copy from before in $d and go on." || die "the fix session failed"
+    spec_same; ok "fix-$n/fix"
+  fi
+  if step "fix-$n/check"; then
+    diff -ruN -x node_modules -x .flow -x .qwen -x .git -x '*.png' "$d" . >"$r/changes.diff"
+    if [ -s "$r/changes.diff" ]; then
+      glimmer "fix-$n/check" "Read $P/glm-fix-check.md and follow it exactly. The bug file is $r/bugs.md, the diff is $r/changes.diff and the project from before is in $d (don't change that copy)." || die "the check session failed"
+      spec_same
+    else say "the fix session changed nothing, see $r/fix.log"; fi
+    ok "fix-$n/check"
+  fi
+  say "FIX ROUND $n DONE. Details: REVIEW.md. To go back: the copy in $d"
+}
+if [ "${1:-}" = fix ]; then fix_round; exit; fi
+
+if step plan; then
+  sum=$(md5sum <SPEC.md)
+  glimmer plan "Read $P/glm-plan.md and follow it exactly.
+GOAL: see SPEC.md. It is the full and only specification." || die "the planning session failed"
+  ls phases/*.md >/dev/null 2>&1 || die "no phases were written"
+  [ "$sum" = "$(md5sum <SPEC.md)" ] || die "Glimmer changed SPEC.md"
+  ok plan
+fi
+if step build; then build phases; snap after-build; ok build; fi
+if step review; then
+  glimmer review "Read $P/glm-review.md and follow it exactly." || die "the review session failed"
+  [ -s REVIEW.md ] || die "the review wrote no REVIEW.md"
+  snap after-review; ok review
+fi
+if ls fixes/*.md >/dev/null 2>&1; then
+  if step fix; then build fixes; ok fix; fi
+  if step review2; then
+    glimmer review2 "Read $P/glm-review.md and follow it exactly. This is the second review: the builder has just done the phases in fixes/.
+Test those points again plus everything marked [!] or [ ] in REVIEW.md, then run all the tests. Fix what fails yourself; don't write new files in fixes/." || die "the second review failed"
+    ok review2
+  fi
+fi
+say "ALL DONE"; steps

@@ -2,6 +2,8 @@
 
 Shell tools to run [Qwen Code](https://github.com/QwenLM/qwen-code) on a local Qwen4-35B-A3B served by Strata (Windows host), used from WSL.
 
+It also has an optional three-step flow, [glmq](#optional-glmq-muse-glimmer-15--qwen4): a second local model, Muse Glimmer 1.5, plans and reviews the work.
+
 ## Specs
 
 | Item | Value |
@@ -49,6 +51,54 @@ Strata cuts a reply's thinking at 32K tokens. So that Qwen doesn't think the sam
 - calculate with a small script instead of by hand, unless the phase forbids running code
 
 With `-a`, a phase whose thinking is cut 3 times in a row without any file changing is closed and continued in a new session, up to 2 times. There is no time limit.
+
+## Optional: glmq (Muse Glimmer 1.5 + Qwen4)
+
+Not needed if you only use Qwen4. Glimmer 1.5 (30B) is slower but better at planning and reviewing, so `glmq` lets it plan and review while Qwen4 builds. The two don't fit together in 12 GB of VRAM: `glmq` stops one and starts the other.
+
+1. **Plan** (Glimmer): reads `SPEC.md`, writes `PLAN.md` and `phases/`.
+2. **Build** (Qwen4): one phase at a time with `qwsl -a`; the last phase is Qwen4's own review. If Qwen4 fails a phase, Glimmer finishes it.
+3. **Review** (Glimmer): tests every requirement, fixes what it finds, writes `REVIEW.md`. Large fixes go to `fixes/`, Qwen4 does them and Glimmer reviews again.
+
+| Command | What it does |
+|---|---|
+| `glmq` | Start, or continue after a power cut, Ctrl+C or an error. Run it in the project folder, with your request in `SPEC.md` |
+| `glmq status` | Which steps are done |
+| `glmq fix` | Glimmer solves the problems you wrote in `bugs.md`, then a second Glimmer session looks for what the fix broke |
+| `glm [args]` | Qwen Code (`--yolo`) on Glimmer alone, starts it if needed |
+| `glm-stop` | Stop Glimmer; needed before `strata-up` |
+| `glm-tail`, `glm-monitor` | Live text; speed, context and VRAM |
+
+In `bugs.md` write one point per problem: what you do, what happens, what you expected. Prompts: [prompts/glm-plan.md](prompts/glm-plan.md), [glm-review.md](prompts/glm-review.md), [glm-fix.md](prompts/glm-fix.md), [glm-fix-check.md](prompts/glm-fix-check.md).
+
+### Install
+
+Glimmer runs inside WSL2 on a patched llama.cpp, port 8139. It needs 11.5 GB of free VRAM (close Chrome), about 16 GB of disk for the models, systemd in WSL, `gcc-12`, `cmake`, Python 3 and the CUDA toolkit 12.0. The build is for RTX 30 cards; for others change `CMAKE_CUDA_ARCHITECTURES` in `glimmer/build.sh`.
+
+```bash
+echo '. ~/qws/shell/glimmer.sh' >> ~/.bashrc
+ln -s ~/qws/bin/{glmq,glm-tail,glm-monitor} ~/.local/bin/
+~/qws/glimmer/build.sh
+~/qws/glimmer/download.sh start   # runs in the background and continues after a stop; progress: download.sh status
+```
+
+Speed on the RTX 3060: about 34 tok/s writing, 550 tok/s reading, 128K context.
+
+Sources: [llama.cpp](https://github.com/ggml-org/llama.cpp) with [PR 35154](https://github.com/ggml-org/llama.cpp/pull/35154), the [RTX 3060 kernel patch by 0xVirlx](https://github.com/0xVirlx/muse-glimmer-1.5-rtx3060-12gb), the [GSQ-RCO model by ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF) and the [DFlash drafter by Betelgeuse](https://huggingface.co/Betelgeuse-AI/Muse-Glimmer-1.5-30B-Betelgeuse-GGUF). They are downloaded, not copied here.
+
+### One large test
+
+A browser spreadsheet (formulas, undo, charts, CSV) in 9 phases, one run:
+
+| Step | Time |
+|---|---|
+| Plan (Glimmer) | 22 min |
+| Build (Qwen4), including its own review phase of 98 min | 348 min |
+| Review (Glimmer) | 62 min |
+
+It ended with 301 of 307 hidden engine checks and 29 of 30 page checks passing, but pasting from another program did not work and three smaller problems remained, while the models' own tests all passed. `glmq fix`, tried on a copy with those 4 problems in `bugs.md`, solved them in 34 min, but it broke or left broken related features: only 7 of 20 hidden checks on them passed. The second session (51 min) found and fixed most of them: 24 of 25 (some checks could not run before). One bug, pasting with Windows line breaks, was fixed by hand. So try the result yourself before trusting it, also after `glmq fix`.
+
+For small tasks, `glm` alone was faster and as good.
 
 ## Results
 

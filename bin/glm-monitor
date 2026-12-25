@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""glm-monitor: Glimmer's state, speed, context and GPU use, refreshed every 2 s. Usage: glm-monitor [--once]"""
+import json, subprocess, sys, time, urllib.request
+URL, ONCE, last = "http://127.0.0.1:8139", "--once" in sys.argv, None
+
+
+def gpu():
+    q = "memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw"
+    o = subprocess.run(["nvidia-smi", "--query-gpu=" + q, "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout
+    return [x.strip() for x in o.split(",")] if o.count(",") == 4 else ["?"] * 5
+
+
+def view():
+    global last
+    u, f, load, temp, w = gpu()
+    try:
+        with urllib.request.urlopen(URL + "/slots", timeout=30) as r:
+            s = json.load(r)[0]
+    except Exception:
+        last = None
+        return [f"Glimmer   not answering at {URL}", f"VRAM      {u} MiB used, {f} free"]
+    n, now = (s.get("next_token") or [{}])[0].get("n_decoded", 0), time.time()
+    busy, task = s.get("is_processing"), s.get("id_task")
+    rate = ""
+    if busy and last and last[0] == task and n > last[1]:
+        rate = f"{(n - last[1]) / (now - last[2]):.0f} tok/s"
+    last = (task, n, now)
+    state = "idle" if not busy else "writing" if n else "reading the prompt"
+    ctx, used = s.get("n_ctx", 0), s.get("n_prompt_tokens", 0)
+    bar = int(30 * used / ctx) if ctx else 0
+    return [f"Glimmer   {state}  {rate}", f"Written   {n} tokens in this answer",
+            f"Context   [{'#' * bar}{'.' * (30 - bar)}] {used:,} of {ctx:,}",
+            f"VRAM      {u} MiB used, {f} free", f"GPU       {load}%  {temp} C  {w} W"]
+
+
+try:
+    if ONCE:
+        view(); time.sleep(2); print("\n".join(view())); sys.exit()
+    while True:
+        v = view(); print("\033[H\033[2J" + time.strftime("%H:%M:%S  (Ctrl+C to stop)\n") + "\n".join(v), flush=True); time.sleep(2)
+except KeyboardInterrupt:
+    print()
